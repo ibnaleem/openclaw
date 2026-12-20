@@ -25,7 +25,7 @@ import {
   type CronServiceDeps,
 } from "./service/state.js";
 import { isRunnableJob } from "./service/timer-runnable.js";
-import { loadCronStore } from "./store.js";
+import { loadCronStore, saveCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
 import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-support.js";
 import type { CronJobCreate, CronJobPatch, CronRunOutcome } from "./types.js";
@@ -1436,6 +1436,74 @@ describe("cron trigger save checks", () => {
       expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
     },
   );
+
+  it.each<[string, Partial<CronJobCreate>, CronJobPatch]>([
+    [
+      "trigger script",
+      {
+        trigger: { script: "await exec({ command: 'true' }); return { fire: false };" },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: ["exec"] },
+      },
+      { payload: { kind: "agentTurn", toolsAllow: [] } },
+    ],
+    [
+      "script payload",
+      {
+        trigger: undefined,
+        payload: {
+          kind: "script",
+          script: "await exec({ command: 'true' }); return {};",
+          toolsAllow: ["exec"],
+        },
+      },
+      { payload: { kind: "script", toolsAllow: [] } },
+    ],
+  ])(
+    "refuses an edit that takes a tool away from an unchanged %s",
+    async (subject, overrides, patch) => {
+      const h = await createHarness();
+      const job = await h.cron.add(watcher(overrides));
+      await expect(h.cron.update(job.id, patch)).rejects.toThrow(
+        `cron ${subject} would fail on every run: it calls exec(), which is not in this job's payload.toolsAllow`,
+      );
+      expect(h.cron.getJob(job.id)?.payload.toolsAllow).toEqual(["exec"]);
+      expect((await loadCronStore(h.storePath)).jobs[0]?.payload.toolsAllow).toEqual(["exec"]);
+    },
+  );
+
+  it("still edits the message of a saved job whose trigger already calls a missing tool", async () => {
+    const h = await createHarness();
+    const job = await h.cron.add(
+      watcher({ payload: { kind: "agentTurn", message: "check", toolsAllow: [] } }),
+    );
+    h.cron.stop();
+    const store = await loadCronStore(h.storePath);
+    const script = "await exec({ command: 'true' }); return { fire: false };";
+    store.jobs[0]!.trigger = { script };
+    await saveCronStore(h.storePath, store);
+    await h.restart();
+    await h.cron.update(job.id, {
+      payload: { kind: "agentTurn", message: "look again", toolsAllow: [] },
+    });
+    expect(h.cron.getJob(job.id)).toMatchObject({
+      trigger: { script },
+      payload: { message: "look again", toolsAllow: [] },
+    });
+  });
+
+  it("changes the tool cap of a saved trigger while the operator has triggers turned off", async () => {
+    const h = await createHarness();
+    const job = await h.cron.add(
+      watcher({
+        trigger: { script: "await exec({ command: 'true' }); return { fire: false };" },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: ["exec", "read"] },
+      }),
+    );
+    h.deps.cronConfig = { triggers: { enabled: false } };
+    await h.restart();
+    await h.cron.update(job.id, { payload: { kind: "agentTurn", toolsAllow: ["exec"] } });
+    expect(h.cron.getJob(job.id)?.payload.toolsAllow).toEqual(["exec"]);
+  });
 
   it("saves a trigger whose calls and reads resolve to its own bindings, globals, builtins and tool cap", async () => {
     const h = await createHarness();

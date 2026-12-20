@@ -127,7 +127,7 @@ type JobValidationContext = {
   defaultAgentId?: string;
 } & (
   | { kind: "create"; nowMs: number; createdActor?: SessionCreatedActor }
-  | { kind: "patch"; patch: CronJobPatch; nowMs?: number }
+  | { kind: "patch"; patch: CronJobPatch; toolsAllowChanged: boolean; nowMs?: number }
   | { kind: "declarative"; input: CronJobCreate; nowMs: number }
 );
 
@@ -158,6 +158,7 @@ function validateFullJob(
     assertTriggerSupport(job, {
       cronConfig,
       validateAuthoredTrigger: triggerTouched,
+      validateScript: context.kind === "patch" && context.toolsAllowChanged,
       lint: context.kind !== "declarative",
     });
     assertScriptPayloadSupport(job, {
@@ -353,6 +354,7 @@ export function applyJobPatch(
     );
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
+  const previousToolsAllow = job.payload.toolsAllow;
   const previousScheduleKind = job.schedule.kind;
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
@@ -542,6 +544,7 @@ export function applyJobPatch(
     {
       kind: "patch",
       patch,
+      toolsAllowChanged: !isDeepStrictEqual(previousToolsAllow, job.payload.toolsAllow),
       defaultAgentId: opts?.defaultAgentId,
       nowMs: opts?.scheduleValidationNowMs,
       cronConfig: opts?.cronConfig,
